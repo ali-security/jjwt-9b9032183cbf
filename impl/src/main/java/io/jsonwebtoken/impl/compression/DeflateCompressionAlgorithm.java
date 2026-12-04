@@ -76,7 +76,8 @@ public class DeflateCompressionAlgorithm extends AbstractCompressionAlgorithm {
         ByteArrayOutputStream decompressedOutputStream = null;
 
         try {
-            decompressedOutputStream = new ByteArrayOutputStream();
+            // bounded to prevent 'zip bomb' attacks, just like the standard decompression logic:
+            decompressedOutputStream = new BoundedOutputStream(getMaxDecompressedSize());
             inflaterOutputStream = new InflaterOutputStream(decompressedOutputStream);
             inflaterOutputStream.write(compressed);
             inflaterOutputStream.flush();

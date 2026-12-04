@@ -17,6 +17,7 @@ package io.jsonwebtoken
 
 import io.jsonwebtoken.SignatureAlgorithm
 import io.jsonwebtoken.impl.*
+import io.jsonwebtoken.impl.compression.AbstractCompressionAlgorithmTest
 import io.jsonwebtoken.impl.compression.GzipCompressionAlgorithm
 import io.jsonwebtoken.impl.io.Streams
 import io.jsonwebtoken.impl.lang.Bytes
@@ -1395,6 +1396,77 @@ class JwtsTest {
                         .build()
                         .parseEncryptedClaims(jwe)
                 assertEquals 'bar', jwt.getPayload().get('foo')
+            }
+        }
+    }
+
+    /**
+     * Returns a CompressionAlgorithm with the specified id that does not actually (de)compress anything, allowing
+     * already-compressed data to be used as a JWT payload as-is, just as an attacker could.
+     */
+    private static CompressionAlgorithm precompressed(final String id) {
+        return new CompressionAlgorithm() {
+            @Override
+            String getId() {
+                return id
+            }
+
+            @Override
+            OutputStream compress(OutputStream out) {
+                return out
+            }
+
+            @Override
+            InputStream decompress(InputStream inputStream) {
+                return inputStream
+            }
+        }
+    }
+
+    private static void assertZipBombRejected(Closure c) {
+        try {
+            c.call()
+            fail()
+        } catch (io.jsonwebtoken.io.IOException expected) { // CompressionException is an io.jsonwebtoken.io.IOException
+            Throwable t = expected instanceof CompressionException ? expected : expected.getCause()
+            AbstractCompressionAlgorithmTest.assertMaxExceeded(t, AbstractCompressionAlgorithmTest.MAX)
+        }
+    }
+
+    /**
+     * Anyone with a recipient's public key can create a valid JWE, so the parser must not decompress a highly
+     * compressed ('zip bomb') JWE payload into memory without bound.
+     */
+    @Test
+    void testJweCompressionZipBomb() {
+        KeyPair pair = Jwts.SIG.ES256.keyPair().build()
+        for (CompressionAlgorithm zip : [Jwts.ZIP.DEF, Jwts.ZIP.GZIP]) {
+            byte[] bomb = AbstractCompressionAlgorithmTest.compressZeros(zip, 64L * 1024 * 1024) // 64 MiB of zeros
+            String jwe = Jwts.builder()
+                    .content(bomb)
+                    .compressWith(precompressed(zip.getId())) // sets the 'zip' header, uses the bomb as-is
+                    .encryptWith(pair.getPublic(), Jwts.KEY.ECDH_ES, Jwts.ENC.A128GCM)
+                    .compact()
+            assertZipBombRejected {
+                Jwts.parser().decryptWith(pair.getPrivate()).build().parse(jwe)
+            }
+        }
+    }
+
+    /**
+     * Unprotected JWTs may be created by anyone, so if unsecured decompression is enabled, the parser must not
+     * decompress a highly compressed ('zip bomb') payload into memory without bound.
+     */
+    @Test
+    void testUnprotectedJwtCompressionZipBomb() {
+        for (CompressionAlgorithm zip : [Jwts.ZIP.DEF, Jwts.ZIP.GZIP]) {
+            byte[] bomb = AbstractCompressionAlgorithmTest.compressZeros(zip, 64L * 1024 * 1024) // 64 MiB of zeros
+            String jwt = Jwts.builder()
+                    .content(bomb)
+                    .compressWith(precompressed(zip.getId())) // sets the 'zip' header, uses the bomb as-is
+                    .compact()
+            assertZipBombRejected {
+                Jwts.parser().unsecured().unsecuredDecompression().build().parse(jwt)
             }
         }
     }
